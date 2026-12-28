@@ -19,42 +19,62 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Apply logo to Android mipmap icons
+      - name: Cache pip Pillow
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-pillow-v1
+
+      - name: Apply logo to Android mipmap icons (offline-safe)
         run: |
-          python3 -m pip install --quiet pillow
-          curl -fsSL "https://raw.githubusercontent.com/espinalmarcos1-afk/mensajero-sermones/main/logo.png" -o /tmp/logo_src.png
+          set -e
+          SRC_LOGO="/tmp/logo_src.png"
+
+          if [ -f "ic_launcher.png" ]; then
+            cp "ic_launcher.png" "$SRC_LOGO"
+          elif [ -f "assets/logo_icon.png" ]; then
+            cp "assets/logo_icon.png" "$SRC_LOGO"
+          elif [ -f "logo.png" ]; then
+            cp "logo.png" "$SRC_LOGO"
+          else
+            curl -fsSL --connect-timeout 5 --max-time 15 \
+              "https://raw.githubusercontent.com/espinalmarcos1-afk/mensajero-sermones/main/logo.png" \
+              -o "$SRC_LOGO" || true
+          fi
+
+          if [ ! -s "$SRC_LOGO" ]; then
+            echo "No se encontró logo local ni hubo red; se conservan los mipmap actuales."
+            exit 0
+          fi
+
+          python3 -m pip install --cache-dir ~/.cache/pip --offline --quiet pillow 2>/dev/null \
+            || python3 -m pip install --cache-dir ~/.cache/pip --quiet pillow
+
           python3 - <<'EOF'
           import glob
           import os
           import shutil
           from PIL import Image
 
-          src_path = "/tmp/logo_src.png"
-          img = Image.open(src_path).convert("RGBA")
+          img = Image.open("/tmp/logo_src.png").convert("RGBA")
           w, h = img.size
 
-          # Recorte enfocado en la paloma y "EL MENSAJERO DE DIOS" (sin subtítulo ni lema)
-          crop_box = (0, int(h * 0.14), w, int(h * 0.63))
-          cropped = img.crop(crop_box)
-
-          side = max(cropped.size)
-          pad = int(side * 0.14)
-          canvas_size = side + pad * 2
-          square = Image.new("RGBA", (canvas_size, canvas_size), (255, 255, 255, 255))
-          offset = (
-              (canvas_size - cropped.width) // 2,
-              (canvas_size - cropped.height) // 2,
-          )
-          square.paste(cropped, offset, cropped)
+          side = max(w, h)
+          square = Image.new("RGBA", (side, side), (255, 255, 255, 255))
+          square.paste(img, ((side - w) // 2, (side - h) // 2), img)
 
           base_res = "app/src/main/res"
 
-          # Evita que XML adaptativos o .webp oculten el PNG del lanzador
           for anydpi_dir in glob.glob(os.path.join(base_res, "mipmap-anydpi*")):
               shutil.rmtree(anydpi_dir, ignore_errors=True)
 
@@ -77,15 +97,16 @@ jobs:
               icon.save(os.path.join(out_dir, "ic_launcher_round.png"), format="PNG")
           EOF
 
-      - name: Grant execute permission for Gradle wrapper
-        run: chmod +x ./gradlew || true
-
       - name: Build Debug APK
         run: |
-          if [ -x ./gradlew ]; then
-            ./gradlew assembleDebug --no-daemon
+          set -e
+          GRADLE_CMD="./gradlew"
+          [ -x ./gradlew ] || GRADLE_CMD="gradle"
+
+          if $GRADLE_CMD clean assembleDebug --no-daemon --offline; then
+            echo "Compilado 100% offline."
           else
-            gradle assembleDebug --no-daemon
+            $GRADLE_CMD clean assembleDebug --no-daemon
           fi
 
       - name: Upload APK artifact
