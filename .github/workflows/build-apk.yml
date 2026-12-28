@@ -1,35 +1,95 @@
 name: Build APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx2048m"
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Accept Android SDK licenses
-        run: yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses --sdk_root=/usr/local/lib/android/sdk || true
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-      - name: Setup Gradle Wrapper 8.7
-        run: gradle wrapper --gradle-version 8.7 --distribution-type bin --no-daemon
+      - name: Apply logo to Android mipmap icons
+        run: |
+          python3 -m pip install --quiet pillow
+          curl -fsSL "https://raw.githubusercontent.com/espinalmarcos1-afk/mensajero-sermones/main/logo.png" -o /tmp/logo_src.png
+          python3 - <<'EOF'
+          import glob
+          import os
+          import shutil
+          from PIL import Image
+
+          src_path = "/tmp/logo_src.png"
+          img = Image.open(src_path).convert("RGBA")
+          w, h = img.size
+
+          # Recorte enfocado en la paloma y "EL MENSAJERO DE DIOS" (sin subtítulo ni lema)
+          crop_box = (0, int(h * 0.14), w, int(h * 0.63))
+          cropped = img.crop(crop_box)
+
+          side = max(cropped.size)
+          pad = int(side * 0.14)
+          canvas_size = side + pad * 2
+          square = Image.new("RGBA", (canvas_size, canvas_size), (255, 255, 255, 255))
+          offset = (
+              (canvas_size - cropped.width) // 2,
+              (canvas_size - cropped.height) // 2,
+          )
+          square.paste(cropped, offset, cropped)
+
+          base_res = "app/src/main/res"
+
+          # Evita que XML adaptativos o .webp oculten el PNG del lanzador
+          for anydpi_dir in glob.glob(os.path.join(base_res, "mipmap-anydpi*")):
+              shutil.rmtree(anydpi_dir, ignore_errors=True)
+
+          for webp_file in glob.glob(os.path.join(base_res, "mipmap-*", "ic_launcher*.webp")):
+              os.remove(webp_file)
+
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+
+          for folder, px in sizes.items():
+              out_dir = os.path.join(base_res, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              icon = square.resize((px, px), Image.Resampling.LANCZOS).convert("RGB")
+              icon.save(os.path.join(out_dir, "ic_launcher.png"), format="PNG")
+              icon.save(os.path.join(out_dir, "ic_launcher_round.png"), format="PNG")
+          EOF
+
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x ./gradlew || true
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          if [ -x ./gradlew ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: mensajero-debug-apk
+          name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
