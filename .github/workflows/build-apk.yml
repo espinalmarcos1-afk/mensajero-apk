@@ -35,7 +35,7 @@ jobs:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-pillow-v1
 
-      - name: Apply logo to Android mipmap icons (offline-safe)
+      - name: Apply logo to Android mipmap icons
         run: |
           set -e
           SRC_LOGO="/tmp/logo_src.png"
@@ -52,11 +52,6 @@ jobs:
               -o "$SRC_LOGO" || true
           fi
 
-          if [ ! -s "$SRC_LOGO" ]; then
-            echo "No se encontró logo local ni hubo red; se conservan los mipmap actuales."
-            exit 0
-          fi
-
           python3 -m pip install --cache-dir ~/.cache/pip --offline --quiet pillow 2>/dev/null \
             || python3 -m pip install --cache-dir ~/.cache/pip --quiet pillow
 
@@ -66,12 +61,28 @@ jobs:
           import shutil
           from PIL import Image
 
-          img = Image.open("/tmp/logo_src.png").convert("RGBA")
-          w, h = img.size
+          src_path = "/tmp/logo_src.png"
+          use_fallback = False
 
-          side = max(w, h)
-          square = Image.new("RGBA", (side, side), (255, 255, 255, 255))
-          square.paste(img, ((side - w) // 2, (side - h) // 2), img)
+          if not os.path.exists(src_path) or os.path.getsize(src_path) == 0:
+              use_fallback = True
+          else:
+              try:
+                  with Image.open(src_path) as probe:
+                      probe.verify()
+                  img = Image.open(src_path).convert("RGBA")
+              except Exception:
+                  use_fallback = True
+
+          if use_fallback:
+              print("Logo no disponible o inválido; generando ícono de respaldo blanco/azul.")
+              img = Image.new("RGBA", (512, 512), (255, 255, 255, 255))
+          else:
+              w, h = img.size
+              side = max(w, h)
+              square = Image.new("RGBA", (side, side), (255, 255, 255, 255))
+              square.paste(img, ((side - w) // 2, (side - h) // 2), img)
+              img = square
 
           base_res = "app/src/main/res"
 
@@ -92,7 +103,7 @@ jobs:
           for folder, px in sizes.items():
               out_dir = os.path.join(base_res, folder)
               os.makedirs(out_dir, exist_ok=True)
-              icon = square.resize((px, px), Image.Resampling.LANCZOS).convert("RGB")
+              icon = img.resize((px, px), Image.Resampling.LANCZOS).convert("RGB")
               icon.save(os.path.join(out_dir, "ic_launcher.png"), format="PNG")
               icon.save(os.path.join(out_dir, "ic_launcher_round.png"), format="PNG")
           EOF
