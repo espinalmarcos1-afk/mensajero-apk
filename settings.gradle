@@ -1,1 +1,2 @@
-
+rootProject.name = 'mensajero-apk'
+include ':app'
